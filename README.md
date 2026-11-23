@@ -16,7 +16,7 @@ Nine packages are published on the [official downloads page](https://1218.io/doc
 - [OCR Text](./plugins/ocr): Extracts text from the current view (PDF or image) with local on-device OCR, with built-in QR/barcode detection.
 - [Hex View](./plugins/hex-viewer): Generates a classic 16-byte hex dump of any file and shows it instantly in a separate window.
 - [Quantize Image](./plugins/image-quantize): Compresses the image into a high-quality palette PNG (up to 256 colors, alpha preserved) next to the source, offline with Oklab perceptual quantization and Floyd-Steinberg dithering.
-- [Who Is Locking This File](./plugins/file-lock-info): A read-only Restart Manager report for the current file, shown in a system-owned modal dialog.
+- [Who Is Locking This File](./plugins/file-lock-info): A Restart Manager report for the current file, shown in a system-owned modal dialog, with an explicit action that forcibly closes every holder.
 
 ### Package contract
 
@@ -78,7 +78,7 @@ Win32 API, and link the VC++ runtime statically, so each package ships as
 `plugin.json` plus one executable. No Qt, no third-party library, and no
 source-vendored dependency. `dumpbin -dependents` on every shipped helper lists
 only operating-system DLLs; `file_lock_info.exe` additionally imports
-`Rstrtmgr.dll`, the Windows Restart Manager.
+`Rstrtmgr.dll` (the Windows Restart Manager) and `COMCTL32.dll` (the system task dialog).
 
 ## Building and testing
 
