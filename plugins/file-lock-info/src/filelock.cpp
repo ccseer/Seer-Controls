@@ -1,11 +1,21 @@
 #include "filelock.h"
 
+// TaskDialogIndirect lives in comctl32 version 6, which an unmanifested
+// executable does not load. The declaration must be in this shared object so
+// both the helper and its tests link against the same v6 import.
+#pragma comment(linker,                                                       \
+                "/manifestdependency:\"type='win32' name='Microsoft.Windows."  \
+                "Common-Controls' version='6.0.0.0' processorArchitecture='*' " \
+                "publicKeyToken='6595b64144ccf1df' language='*'\"")
+
 #include <windows.h>
+#include <commctrl.h>
 #include <restartmanager.h>
 
 #include <algorithm>
 #include <cstdio>
 
+#include "usererror.h"
 #include "wincmd.h"
 #include "winexit.h"
 #include "winpath.h"
@@ -88,6 +98,85 @@ std::wstring executablePathOf(const DWORD pid, bool *accessible)
     return std::wstring(path.data(), size);
 }
 
+bool holdsProcess(const std::vector<LockUser> &users, const LockUser &target)
+{
+    return std::any_of(users.begin(), users.end(), [&](const LockUser &user) {
+        if (user.pid != target.pid) {
+            return false;
+        }
+        if (user.startTimeKnown && target.startTimeKnown) {
+            return user.startTime == target.startTime;
+        }
+        return true;
+    });
+}
+
+// Count holders from the pre-shutdown snapshot that are absent afterwards.
+// Matching start times when known prevents a recycled PID from masking a close.
+size_t closedHolderCount(const std::vector<LockUser> &before,
+                         const std::vector<LockUser> &after)
+{
+    size_t count = 0;
+    for (const auto &user : before) {
+        if (!holdsProcess(after, user)) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+constexpr int kKillButtonId = 1000;
+
+HRESULT CALLBACK disableKillOnCreate(HWND hwnd, UINT notification, WPARAM,
+                                     LPARAM, LONG_PTR)
+{
+    if (notification == TDN_CREATED) {
+        SendMessageW(hwnd, TDM_ENABLE_BUTTON,
+                     static_cast<WPARAM>(kKillButtonId), FALSE);
+    }
+    return S_OK;
+}
+
+class RestartManagerSession {
+public:
+    RestartManagerSession() = default;
+    RestartManagerSession(const RestartManagerSession &) = delete;
+    RestartManagerSession &operator=(const RestartManagerSession &) = delete;
+    ~RestartManagerSession() { end(); }
+
+    DWORD start()
+    {
+        end();
+        wchar_t key[CCH_RM_SESSION_KEY + 1]{};
+        const DWORD status = RmStartSession(&m_session, 0, key);
+        if (status == ERROR_SUCCESS) {
+            m_open = true;
+        }
+        return status;
+    }
+
+    DWORD registerFile(const std::wstring &filePath) const
+    {
+        const wchar_t *files[]{filePath.c_str()};
+        return RmRegisterResources(m_session, 1, files, 0, nullptr, 0, nullptr);
+    }
+
+    DWORD handle() const { return m_session; }
+
+    void end()
+    {
+        if (m_open) {
+            RmEndSession(m_session);
+            m_open    = false;
+            m_session = 0;
+        }
+    }
+
+private:
+    DWORD m_session = 0;
+    bool m_open     = false;
+};
+
 }  // namespace
 
 bool processIsElevated()
@@ -158,9 +247,8 @@ LockReport queryRestartManager(const std::wstring &filePath)
         return report;
     }
 
-    DWORD session  = 0;
-    wchar_t key[CCH_RM_SESSION_KEY + 1]{};
-    DWORD status = RmStartSession(&session, 0, key);
+    RestartManagerSession session;
+    DWORD status = session.start();
     if (status != ERROR_SUCCESS) {
         report.exitCode = WinExit::kUnsupported;
         report.message
@@ -168,13 +256,8 @@ LockReport queryRestartManager(const std::wstring &filePath)
               + std::to_wstring(status) + L").";
         return report;
     }
-    struct SessionGuard {
-        DWORD session;
-        ~SessionGuard() { RmEndSession(session); }
-    } guard{session};
 
-    const wchar_t *files[]{filePath.c_str()};
-    status = RmRegisterResources(session, 1, files, 0, nullptr, 0, nullptr);
+    status = session.registerFile(filePath);
     if (status != ERROR_SUCCESS) {
         report.exitCode = WinExit::kFailure;
         report.message
@@ -196,7 +279,7 @@ LockReport queryRestartManager(const std::wstring &filePath)
     for (int attempt = 0; attempt < kMaximumAttempts; ++attempt) {
         needed = capacity;
         count  = capacity;
-        status = RmGetList(session, &needed, &count, buffer.data(),
+        status = RmGetList(session.handle(), &needed, &count, buffer.data(),
                            &rebootReasons);
         if (status == ERROR_SUCCESS) {
             listed = true;
@@ -302,8 +385,9 @@ LockReport queryRestartManager(const std::wstring &filePath)
         report.users.push_back(user);
     }
 
-    report.ok       = true;
-    report.exitCode = WinExit::kOk;
+    report.ok            = true;
+    report.exitCode      = WinExit::kOk;
+    report.rebootReasons = rebootReasons;
     return report;
 }
 
@@ -389,7 +473,234 @@ std::wstring formatReportText(const LockReport &report)
     return text;
 }
 
-int run(const std::vector<std::wstring> &arguments, const LockQuery &query)
+KillResult forceShutdownHolders(const std::wstring &filePath)
+{
+    KillResult result;
+    if (!WinPath::isRegularFile(filePath)) {
+        result.exitCode = WinExit::kNotFound;
+        result.message  = L"the selection is not an existing regular file: "
+                         + filePath;
+        return result;
+    }
+
+    const auto before = queryRestartManager(filePath);
+    if (!before.ok) {
+        result.exitCode = before.exitCode;
+        result.message  = before.message;
+        return result;
+    }
+    if (before.users.empty()) {
+        result.ok              = true;
+        result.exitCode        = WinExit::kOk;
+        result.outcomeVerified = true;
+        return result;
+    }
+
+    RestartManagerSession session;
+    DWORD status = session.start();
+    if (status != ERROR_SUCCESS) {
+        result.exitCode = WinExit::kUnsupported;
+        result.message
+            = L"the Restart Manager is not available for shutdown (error "
+              + std::to_wstring(status) + L").";
+        return result;
+    }
+
+    status = session.registerFile(filePath);
+    if (status != ERROR_SUCCESS) {
+        result.exitCode = WinExit::kFailure;
+        result.message
+            = L"the file could not be registered for shutdown (error "
+              + std::to_wstring(status) + L").";
+        return result;
+    }
+
+    status = RmShutdown(session.handle(), RmForceShutdown, nullptr);
+    if (status != ERROR_SUCCESS) {
+        const bool elevated = processIsElevated();
+        DWORD rebootReasons = before.rebootReasons;
+        if (status == ERROR_FAIL_NOACTION_REBOOT) {
+            const auto after = queryRestartManager(filePath);
+            if (after.ok) {
+                rebootReasons = after.rebootReasons;
+            }
+        }
+        else if (status == ERROR_FAIL_SHUTDOWN) {
+            const auto after       = queryRestartManager(filePath);
+            result.outcomeVerified = after.ok;
+            if (after.ok) {
+                result.closedCount
+                    = closedHolderCount(before.users, after.users);
+                result.remainingCount = after.users.size();
+            }
+        }
+        result.exitCode = WinExit::kFailure;
+        result.message  = formatKillFailureMessage(status, elevated, result,
+                                                   rebootReasons);
+        return result;
+    }
+
+    const auto after = queryRestartManager(filePath);
+    result.outcomeVerified = after.ok;
+    if (after.ok) {
+        result.closedCount    = closedHolderCount(before.users, after.users);
+        result.remainingCount = after.users.size();
+    }
+    result.ok       = true;
+    result.exitCode = WinExit::kOk;
+    return result;
+}
+
+LockKiller systemLockKiller()
+{
+    return [](const std::wstring &filePath) {
+        return forceShutdownHolders(filePath);
+    };
+}
+
+std::wstring formatKillFailureMessage(const DWORD status, const bool elevated,
+                                      const KillResult &result,
+                                      const DWORD rebootReasons)
+{
+    if (status == ERROR_FAIL_NOACTION_REBOOT) {
+        if (!elevated && rebootReasons == RmRebootReasonPermissionDenied) {
+            return L"no applications were shut down because a holder requires "
+                   L"administrator rights (error "
+                   + std::to_wstring(status)
+                   + L"). Run the control again with --admin to retry.";
+        }
+        if (elevated) {
+            return L"no applications were shut down because a critical process, "
+                   L"service, or other-session holder requires a system restart "
+                   L"(error "
+                   + std::to_wstring(status)
+                   + L"), even with administrator rights.";
+        }
+        return L"no applications were shut down because a critical process, "
+               L"service, or other-session holder requires a system restart "
+               L"(error "
+               + std::to_wstring(status) + L").";
+    }
+
+    if (status == ERROR_FAIL_SHUTDOWN && result.outcomeVerified
+        && result.remainingCount == 0) {
+        if (result.closedCount > 0) {
+            return std::to_wstring(static_cast<long long>(result.closedCount))
+                   + L" application(s) were closed, and no holders remain, "
+                     L"though the Restart Manager reported a shutdown error "
+                     L"(error "
+                   + std::to_wstring(status) + L").";
+        }
+        return L"the Restart Manager reported a shutdown error (error "
+               + std::to_wstring(status) + L"), though no holders remain.";
+    }
+
+    std::wstring message;
+    if (status == ERROR_FAIL_SHUTDOWN && result.outcomeVerified
+        && result.closedCount > 0) {
+        message
+            = std::to_wstring(static_cast<long long>(result.closedCount))
+              + L" application(s) were closed, but "
+              + std::to_wstring(static_cast<long long>(result.remainingCount))
+              + L" remaining holder(s) could not be shut down (error "
+              + std::to_wstring(status) + L"). ";
+    }
+    else {
+        message = L"the applications could not be shut down (error "
+                  + std::to_wstring(status) + L"). ";
+    }
+
+    if (elevated) {
+        message += L"Critical or protected processes cannot be stopped by the "
+                   L"Restart Manager even with administrator rights.";
+    }
+    else {
+        message += L"Processes owned by another user or by the system need "
+                   L"--admin; run the control again with that argument to "
+                   L"retry.";
+    }
+    return message;
+}
+
+std::wstring formatKillResultText(const KillResult &result)
+{
+    if (!result.ok) {
+        return result.message;
+    }
+    std::wstring text;
+    if (result.outcomeVerified) {
+        text = std::to_wstring(static_cast<long long>(result.closedCount))
+               + L" application(s) were closed.\r\n";
+        if (result.remainingCount > 0) {
+            text += std::to_wstring(
+                        static_cast<long long>(result.remainingCount))
+                    + L" holder(s) still remain on this file.\r\n";
+        }
+    }
+    else {
+        // The shutdown was carried out, but the follow-up query failed, so the
+        // remaining holders are unknown and no count can be reported.
+        text = L"The shutdown was requested, but the remaining holders could "
+               L"not be checked afterwards.\r\n";
+    }
+    text += L"Critical system processes and protected processes may remain "
+            L"because the Restart Manager cannot stop them.\r\n";
+    text += L"Services may be restarted automatically by the system. Check "
+            L"the file again before retrying.";
+    return text;
+}
+
+ReportPresenter systemReportPresenter()
+{
+    return [](const LockReport &report, const std::wstring &reportText) {
+        if (WinUserError::uiSuppressed()) {
+            return ReportAction::Close;
+        }
+        // The task dialog is system-owned, like the message box it replaces.
+        // OK is the default button so Enter closes the report without killing
+        // anything; the destructive action needs a deliberate click, and is
+        // disabled when the report lists no holder.
+        const bool hasHolders = !report.users.empty();
+        TASKDIALOG_BUTTON killButton{kKillButtonId, L"Kill All Processes"};
+        TASKDIALOGCONFIG config{};
+        config.cbSize          = sizeof(config);
+        config.dwFlags         = TDF_ALLOW_DIALOG_CANCELLATION;
+        config.dwCommonButtons = TDCBF_OK_BUTTON;
+        config.pszWindowTitle  = L"Who Is Locking This File";
+        config.pszMainIcon     = TD_INFORMATION_ICON;
+        config.pszMainInstruction
+            = hasHolders ? L"Review the applications holding this file"
+                         : L"No application reported";
+        config.pszContent = reportText.c_str();
+        config.pszFooter
+            = hasHolders
+                  ? L"OK only closes this report. Kill All Processes "
+                    L"forcibly closes the applications above and "
+                    L"unsaved work may be lost."
+                  : L"OK closes this report. No holder was reported to shut "
+                    L"down.";
+        config.cButtons       = 1;
+        config.pButtons       = &killButton;
+        config.nDefaultButton = IDOK;
+        if (!hasHolders) {
+            config.pfCallback = disableKillOnCreate;
+        }
+
+        int button = IDOK;
+        const HRESULT shown
+            = TaskDialogIndirect(&config, &button, nullptr, nullptr);
+        if (FAILED(shown)) {
+            // Never fall back to a plain message box: that would silently drop
+            // the kill action the user was told this report offers.
+            return ReportAction::Failed;
+        }
+        return button == kKillButtonId ? ReportAction::Kill
+                                       : ReportAction::Close;
+    };
+}
+
+int run(const std::vector<std::wstring> &arguments, const LockQuery &query,
+        const ReportPresenter &presenter, const LockKiller &killer)
 {
     std::wstring error;
     const auto request = parseArguments(arguments, &error);
@@ -443,16 +754,41 @@ int run(const std::vector<std::wstring> &arguments, const LockQuery &query)
                                                : report.exitCode;
     }
 
-    // The report is presented in a system-owned modal dialog: one MessageBoxW,
-    // no window drawn by the plugin itself. The helper exits once the user
-    // dismisses it, so nothing lingers in the background, and nothing is copied
-    // to the clipboard.
-    MessageBoxW(nullptr, formatReportText(report).c_str(),
-                L"Who Is Locking This File",
-                MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+    // The report is a system-owned dialog with OK and Kill All Processes. OK
+    // closes without touching anything; Kill runs the destructive step and
+    // reports its outcome in a second system dialog before the helper exits.
+    const auto action = presenter(report, formatReportText(report));
+    if (action == ReportAction::Close) {
+        return WinExit::kOk;
+    }
+    if (action == ReportAction::Failed) {
+        WinText::writeStandardError(
+            L"the system task dialog is unavailable, so the report could not "
+            L"be shown with the kill action");
+        return WinExit::kFailure;
+    }
+    if (report.users.empty()) {
+        return WinExit::kOk;
+    }
+
+    const auto killed = killer(request->filePath);
+    if (!killed.ok) {
+        WinText::writeStandardError(killed.message, 512);
+        return killed.exitCode == WinExit::kOk ? WinExit::kFailure
+                                               : killed.exitCode;
+    }
+    if (!WinUserError::uiSuppressed()) {
+        MessageBoxW(nullptr, formatKillResultText(killed).c_str(),
+                    L"Kill All Processes",
+                    MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+    }
     return WinExit::kOk;
 }
 
+int run(const std::vector<std::wstring> &arguments, const LockQuery &query)
+{
+    return run(arguments, query, systemReportPresenter(), systemLockKiller());
+}
 
 int run(const std::vector<std::wstring> &arguments)
 {

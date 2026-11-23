@@ -27,7 +27,7 @@ if(MSVC)
     target_compile_options(filelock_core PRIVATE /W4 /WX)
 endif()
 target_link_libraries(filelock_core PUBLIC
-    ole32 shell32 user32 advapi32 gdi32 Rstrtmgr
+    ole32 shell32 user32 advapi32 gdi32 comctl32 Rstrtmgr
 )
 
 add_executable(file_lock_info WIN32 src/main.cpp res/file_lock_info.rc)
@@ -70,7 +70,7 @@ seer_control_package_staging(
     STAGE_TARGET filelock_manifest_stage
     PACKAGE_TARGET filelock_package
     STAGING_DIR ${FILELOCK_PACKAGE_STAGING_DIR}
-    PACKAGE_ZIP_NAME "file-lock-info-1.1.0.zip"
+    PACKAGE_ZIP_NAME "file-lock-info-1.2.0.zip"
 )
 
 # A detached helper shows its own failure dialog. Tests inherit this switch
