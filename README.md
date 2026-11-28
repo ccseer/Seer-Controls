@@ -2,11 +2,15 @@
 
 Official control plugins for [Seer](https://1218.io/).
 
+## Build a Control Plugin with an AI Agent
+
+The [Plugin Development](https://1218.io/docs/seer/create-plugin.html#controls) page on the documentation site carries the prompt to give your coding agent. It points at [`plugin_development_guide.md`](./plugin_development_guide.md), the single source of truth for the Canonical v1 control contract.
+
 ## Plugins
 
 ### Shipped
 
-Nine packages are published on the [official downloads page](https://1218.io/docs/seer/download#controls):
+Nine packages are published on the [official downloads page](https://1218.io/docs/seer/download.html#controls):
 
 - [Explorer Open With](./plugins/explorer-open-with): Opens the Windows "Open With" dialog for the current regular file.
 - [Explorer Properties](./plugins/explorer-properties): Opens the Windows Properties dialog for the current regular file.
@@ -26,29 +30,6 @@ whole-file or whole-folder matcher. Each has its own README documenting its
 options, dependency policy, what a successful invocation means, and a manual
 acceptance checklist.
 
-## Host execution model
-
-Seer starts every Control helper with `QProcess::startDetached` and keeps no
-process handle. A launch counts as successful as soon as the operating system
-accepts it: the host does not wait for the helper, does not read its exit code,
-does not capture stdout or stderr, applies no `timeout_ms`, and never cancels
-or kills the helper's process tree. Success is silent, with no toast. A helper
-therefore keeps running after the preview window is hidden or after Seer exits.
-
-The only failures Seer reports are launch-time failures: an empty or
-unresolvable command, a start refused by the operating system, a rejected
-argument, or a `${screenshot}` capture that could not be prepared. Those are
-shown in an in-app toast, and the preview window shakes but stays open. A
-helper that starts successfully and then fails must present that failure to
-the user itself; stderr is diagnostics only.
-
-In a Control manifest, `timeout_ms` and `success_exit_codes` are accepted but
-ignored. `close_after_success` defaults to true, so the preview window is
-hidden on a successful launch, but only while the originating preview is still
-visible and the previewed path has not changed; set it to false to keep the
-window open. See the [Control plugin development guide](./plugin_development_guide.md)
-for the full contract.
-
 ## Shared code
 
 `plugins/common` is shared build code, not a deployable package and not a
@@ -66,7 +47,7 @@ separately discoverable plugin. It is header-only and contains:
   their own: results go to the clipboard, a system dialog, or a separate
   viewer window, and failure reasons are written to stderr for diagnostics.
   The host observes neither the exit code nor the output of a Control helper;
-  see Host execution model above.
+  see the [Control plugin development guide](./plugin_development_guide.md).
 - `test/` — a minimal check harness, a cross-process probe fixture, the shared
   assertions that run in every new package, and the manifest/staging assertions
   each package builds on.
@@ -115,7 +96,7 @@ rather than letting the compiler guess the active code page.
 ## Resources
 
 - [Control plugin development guide](./plugin_development_guide.md)
-- [Official plugin development documentation](https://1218.io/docs/seer/create-plugin#controls)
-- [Official control plugin downloads](https://1218.io/docs/seer/download#controls)
+- [Official plugin development documentation](https://1218.io/docs/seer/create-plugin.html#controls)
+- [Official control plugin downloads](https://1218.io/docs/seer/download.html#controls)
 - [Seer Plugins (Viewers)](https://github.com/ccseer/Seer-plugins)
 - [Seer Properties](https://github.com/ccseer/Seer-Properties)

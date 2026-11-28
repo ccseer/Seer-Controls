@@ -6,7 +6,7 @@ This guide instructs AI Agents on how to develop and package custom **Control Pl
 
 ## 🔗 Reference Links
 
-- **Official Documentation**: [https://1218.io/docs/seer/create-plugin.html#control-plugins](https://1218.io/docs/seer/create-plugin.html#control-plugins)
+- **Official Documentation & AI Agent Prompt**: [https://1218.io/docs/seer/create-plugin.html#controls](https://1218.io/docs/seer/create-plugin.html#controls)
 - **Control Plugins Repository**: [https://github.com/ccseer/Seer-Controls](https://github.com/ccseer/Seer-Controls)
 - **Official Plugin Downloads**: [https://1218.io/docs/seer/download.html#controls](https://1218.io/docs/seer/download.html#controls)
 
@@ -207,4 +207,5 @@ When building a Control Plugin from a user requirement:
      7z a -tzip -mx=9 my-control-plugin-1.0.0.zip .\*
      ```
    - Canonical v1 control packages use a **flat** root. This is the opposite of legacy Convert plugins, whose online-catalog archives wrap everything in a top-level `<archive-name>/` folder; do not reuse that layout here, and never mix flat and nested entries — the host rejects an archive with an ambiguous package root.
+   - Optional custom syntax highlighting: a package may add `syntax/*.xml` definitions. Each file must be a KSyntaxHighlighting XML definition with `kateversion` no higher than `6.30`, a positive integer `priority`, a non-empty `name`, and whitespace-free `*.ext` patterns, at most 512 KB per file and 64 files per package. The [highlighting rules](https://1218.io/docs/seer/create-plugin.html#syntax-packages) cover activation and conflict resolution.
    - Verify by importing via **Seer Settings > Controls > +**.
