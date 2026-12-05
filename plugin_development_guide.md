@@ -58,8 +58,7 @@ When a Control helper opens a system-owned dialog (such as Windows **Properties*
 | Placeholder | Description | Example |
 | :--- | :--- | :--- |
 | `${input_file}` | Absolute path of the previewed file or folder. | `C:\Users\Name\Desktop\report.pdf` |
-| `${use_backslash}` | Optional standalone directive to format path separators using Windows backslashes (`\`). Stripped before launch. | `${use_backslash}` |
-| `${seer_dir}` | Directory containing `Seer.exe`, expanded with forward slashes and a trailing separator (`C:/Program Files/Seer/`, or `C:\Program Files\Seer\` when `${use_backslash}` is present). Append the relative path directly. | `C:/Program Files/Seer/` |
+| `${seer_dir}` | Directory containing `Seer.exe`, expanded with forward slashes and a trailing separator (`C:/Program Files/Seer/`). Append the relative path directly. | `C:/Program Files/Seer/` |
 | `${seer_exe}` | Absolute path to `Seer.exe`. | `C:\Program Files\Seer\Seer.exe` |
 | `${7z}` | Absolute path to `7z.exe` bundled with Seer. | `C:\Program Files\Seer\plugins\7z.exe` |
 | `${screenshot}` | Absolute path of a temporary PNG captured from the current view. Captured only when an argument uses this token; a failed or blocked capture prevents the launch and shows a toast. | `C:\...\screenshot\capture.png` |
@@ -68,7 +67,7 @@ When a Control helper opens a system-owned dialog (such as Windows **Properties*
 | `${lang}` | Current UI language as a BCP-47 tag. | `zh-CN` |
 
 > [!WARNING]
-> A control helper receives the target path only. `${output_dir}`, `${output_file}`, and `${no_cache}` are **rejected** in a control manifest at load time, and `${use_backslash}` must be a standalone argument. A control that needs a scratch location must resolve one itself at runtime: its own executable directory first (`GetModuleFileNameW`), then `<temp>\SeerControlPlugins\<packageName>` (`GetTempPathW`).
+> A control helper receives the target path only. `${output_dir}` and `${output_file}` are **rejected** in a control manifest at load time. A control that needs a scratch location must resolve one itself at runtime: its own executable directory first (`GetModuleFileNameW`), then `<temp>\SeerControlPlugins\<packageName>` (`GetTempPathW`).
 
 ### File Matcher Tokens in `extensions`
 
